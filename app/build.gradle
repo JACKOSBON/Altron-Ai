@@ -1,0 +1,36 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.altron.ai'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId "com.altron.ai"
+        minSdk 24
+        targetSdk 34
+        versionCode 7
+        versionName "7.2-Fixed"
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+        debug {
+            minifyEnabled false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+}
+
+dependencies {
+    // Zero external libraries -> ultra-lightweight (~155KB APK) & minimal battery drain
+}
