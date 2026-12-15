@@ -61,7 +61,7 @@ public class MainActivity extends Activity {
         root.addView(title);
 
         TextView subtitle = new TextView(this);
-        subtitle.setText("GitHub Auto-Sync • Gemini Native Male Voice • Low-Battery HUD");
+        subtitle.setText("GitHub Auto-Sync • ElevenLabs Male Voice • Low-Battery HUD");
         subtitle.setTextColor(Color.parseColor("#22D3EE"));
         subtitle.setTextSize(11.5f);
         subtitle.setGravity(Gravity.CENTER);
@@ -96,11 +96,11 @@ public class MainActivity extends Activity {
         });
         root.addView(installApkBtn);
 
-        apiKeyInput = createDarkInput("1. Gemini AI Studio API Key (AQ... or AIza...)");
+        apiKeyInput = createDarkInput("1. Optional AI Key (ElevenLabs Key Already Built-in)");
         apiKeyInput.setText(prefs.getString("api_key", ""));
         root.addView(apiKeyInput);
 
-        root.addView(createLabel("Choose Gemini Male Voice (Charon / Puck / Fenrir / Orus):"));
+        root.addView(createLabel("Choose ElevenLabs Male Voice (George / Adam / Brian):"));
         voiceSpinner = new Spinner(this);
         voiceSpinner.setBackgroundColor(Color.parseColor("#18182B"));
         root.addView(voiceSpinner);
@@ -123,11 +123,11 @@ public class MainActivity extends Activity {
         });
         root.addView(rateSeek);
 
-        Button testVoiceBtn = createStyledButton("TEST GEMINI MALE VOICE", "#0284C7");
+        Button testVoiceBtn = createStyledButton("TEST ELEVENLABS MALE VOICE", "#0284C7");
         testVoiceBtn.setOnClickListener(v -> {
             saveConfig(false);
             if (voiceEngine != null) {
-                voiceEngine.speak("Bolo boss, main Altron hoon. Ab main Gemini ki asli male voice me baat kar raha hoon.");
+                voiceEngine.speak("Bolo boss, main Altron hoon. Ab main ElevenLabs ki realistic male voice me baat kar raha hoon.");
             }
         });
         root.addView(testVoiceBtn);
@@ -168,7 +168,7 @@ public class MainActivity extends Activity {
         webhookInput.setText(prefs.getString("webhook_url", ""));
         root.addView(webhookInput);
 
-        Button saveBtn = createStyledButton("1. SAVE CONFIG & GEMINI VOICE", "#7C3AED");
+        Button saveBtn = createStyledButton("1. SAVE CONFIG & MALE VOICE", "#7C3AED");
         saveBtn.setOnClickListener(v -> saveConfig(true));
         root.addView(saveBtn);
 
@@ -195,7 +195,7 @@ public class MainActivity extends Activity {
         });
         root.addView(stopHudBtn);
 
-        cmdInput = createDarkInput("Direct Test Command (e.g., Flashlight on karo)");
+        cmdInput = createDarkInput("Direct Test Command (e.g., open YouTube / Flashlight on karo)");
         root.addView(cmdInput);
 
         Button runBtn = createStyledButton("EXECUTE TEST COMMAND", "#9333EA");
@@ -203,7 +203,7 @@ public class MainActivity extends Activity {
         root.addView(runBtn);
 
         terminalLog = new TextView(this);
-        terminalLog.setText("> Altron Gemini Male Voice + Cloud OTA Ready...");
+        terminalLog.setText("> Altron ElevenLabs Male Voice + Zero-Error Brain Ready...");
         terminalLog.setTextColor(Color.parseColor("#22D3EE"));
         terminalLog.setTextSize(13f);
         terminalLog.setPadding(20, 22, 20, 22);
@@ -227,7 +227,7 @@ public class MainActivity extends Activity {
             this, android.R.layout.simple_spinner_dropdown_item, availableVoices);
         voiceSpinner.setAdapter(adapter);
 
-        String savedVoice = prefs.getString("selected_tts_voice", AltronVoiceEngine.DEFAULT_GEMINI_VOICE);
+        String savedVoice = prefs.getString("selected_tts_voice", AltronVoiceEngine.DEFAULT_VOICE_ID);
         for (int i = 0; i < availableVoices.size(); i++) {
             if (availableVoices.get(i).voiceName.equals(savedVoice)) {
                 voiceSpinner.setSelection(i);
@@ -283,7 +283,7 @@ public class MainActivity extends Activity {
         boolean accOk = AltronAccessibilityService.instance != null;
         int otaVer = AltronOtaManager.getCachedConfig(this).optInt("ota_config_version", 0);
         String activeModel = AltronOtaManager.getRemoteGeminiModel(this);
-        String voiceInfo = voiceEngine != null ? voiceEngine.getSelectedVoiceInfo() : "Gemini Male • Charon";
+        String voiceInfo = voiceEngine != null ? voiceEngine.getSelectedVoiceInfo() : "ElevenLabs Male • George";
 
         String status = "SYSTEM STATUS (APK v" + AltronOtaManager.getInstalledVersionCode(this) + "):\n" +
             "• Floating Overlay: " + (overlayOk ? "ACTIVE" : "PENDING") + "\n" +
@@ -298,7 +298,7 @@ public class MainActivity extends Activity {
         int threshold = sensPos == 1 ? 550 : (sensPos == 2 ? 1250 : 850);
         float rate = 0.80f + (rateSeek.getProgress() / 100f);
 
-        String selectedVoice = AltronVoiceEngine.DEFAULT_GEMINI_VOICE;
+        String selectedVoice = AltronVoiceEngine.DEFAULT_VOICE_ID;
         int vPos = voiceSpinner.getSelectedItemPosition();
         if (vPos >= 0 && vPos < availableVoices.size()) {
             selectedVoice = availableVoices.get(vPos).voiceName;
@@ -320,7 +320,7 @@ public class MainActivity extends Activity {
         }
 
         if (showToast) {
-            Toast.makeText(this, "Altron Config & Gemini Male Voice Saved!", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "Altron Config & ElevenLabs Male Voice Saved!", Toast.LENGTH_SHORT).show();
         }
     }
 
