@@ -220,7 +220,7 @@ public class AltronOtaManager {
                 webView.getSettings().setJavaScriptEnabled(true);
                 webView.evaluateJavascript(jsCode, value -> {
                     String clean = value != null ? value : "";
-                    if (clean.startsWith(""") && clean.endsWith(""") && clean.length() >= 2) {
+                    if (clean.startsWith("\"") && clean.endsWith("\"") && clean.length() >= 2) {
                         clean = clean.substring(1, clean.length() - 1);
                     }
                     webView.destroy();
