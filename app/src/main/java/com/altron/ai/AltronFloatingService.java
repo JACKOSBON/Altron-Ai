@@ -264,7 +264,7 @@ public class AltronFloatingService extends Service {
 
     private void playSiriActivationChime() {
         try {
-            ToneGenerator toneGen = new ToneGenerator(AudioManager.STREAM_ASSISTANT, 80);
+            ToneGenerator toneGen = new ToneGenerator(AudioManager.STREAM_MUSIC, 80);
             toneGen.startTone(ToneGenerator.TONE_PROP_BEEP2, 130);
             mainHandler.postDelayed(toneGen::release, 250);
         } catch (Exception ignored) {}
