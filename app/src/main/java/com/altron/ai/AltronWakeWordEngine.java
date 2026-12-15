@@ -21,7 +21,7 @@ public class AltronWakeWordEngine {
 
     private volatile boolean isRunning = false;
     private volatile boolean isPaused = false;
-    private volatile int energyThreshold = 850;
+    private volatile int energyThreshold = 280;
     private Thread monitorThread;
 
     public AltronWakeWordEngine(Context context, VoiceTriggerListener listener) {
@@ -30,7 +30,7 @@ public class AltronWakeWordEngine {
     }
 
     public void setSensitivityThreshold(int threshold) {
-        this.energyThreshold = threshold;
+        this.energyThreshold = Math.max(180, Math.min(750, threshold));
     }
 
     public synchronized void start() {
@@ -45,8 +45,8 @@ public class AltronWakeWordEngine {
         isRunning = true;
         isPaused = false;
 
-        monitorThread = new Thread(this::audioGateLoop, "AltronLowPowerVAD");
-        monitorThread.setPriority(Thread.MIN_PRIORITY + 1);
+        monitorThread = new Thread(this::audioGateLoop, "AltronSiriVAD");
+        monitorThread.setPriority(Thread.NORM_PRIORITY + 1);
         monitorThread.start();
     }
 
@@ -68,12 +68,12 @@ public class AltronWakeWordEngine {
     }
 
     private void audioGateLoop() {
-        final int sampleRate = 8000;
+        final int sampleRate = 16000;
         int minBuf = AudioRecord.getMinBufferSize(
             sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
-        if (minBuf <= 0) minBuf = 1600;
+        if (minBuf <= 0) minBuf = 3200;
 
-        short[] buffer = new short[minBuf / 2];
+        short[] buffer = new short[480];
         AudioRecord recorder = null;
 
         try {
@@ -83,7 +83,7 @@ public class AltronWakeWordEngine {
                         releaseRecorder(recorder);
                         recorder = null;
                     }
-                    Thread.sleep(250);
+                    Thread.sleep(120);
                     continue;
                 }
 
@@ -98,7 +98,7 @@ public class AltronWakeWordEngine {
                     if (recorder.getState() != AudioRecord.STATE_INITIALIZED) {
                         releaseRecorder(recorder);
                         recorder = null;
-                        Thread.sleep(1000);
+                        Thread.sleep(600);
                         continue;
                     }
                     recorder.startRecording();
@@ -107,11 +107,11 @@ public class AltronWakeWordEngine {
                 int read = recorder.read(buffer, 0, buffer.length);
                 if (read > 0) {
                     long sum = 0;
-                    for (int i = 0; i < read; i += 2) {
+                    for (int i = 0; i < read; i++) {
                         long s = buffer[i];
                         sum += s * s;
                     }
-                    double rms = Math.sqrt((double) sum / (read / 2.0));
+                    double rms = Math.sqrt((double) sum / read);
 
                     if (rms > energyThreshold) {
                         releaseRecorder(recorder);
@@ -119,10 +119,10 @@ public class AltronWakeWordEngine {
                         isPaused = true;
                         mainHandler.post(listener::onVoiceEnergyDetected);
                     } else {
-                        Thread.sleep(40);
+                        Thread.sleep(15);
                     }
                 } else {
-                    Thread.sleep(100);
+                    Thread.sleep(40);
                 }
             }
         } catch (InterruptedException ignored) {
