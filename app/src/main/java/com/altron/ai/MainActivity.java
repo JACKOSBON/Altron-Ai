@@ -32,8 +32,8 @@ public class MainActivity extends Activity {
 
     private EditText apiKeyInput, webhookInput, cmdInput;
     private Spinner voiceSpinner, wakeReplySpinner, sensitivitySpinner;
-    private SeekBar pitchSeek, rateSeek;
-    private TextView pitchValLabel, rateValLabel, statusBanner, terminalLog;
+    private SeekBar rateSeek;
+    private TextView rateValLabel, statusBanner, terminalLog;
     private CheckBox screenOffCheck;
     private Button installApkBtn;
     private String pendingApkUrl = "";
@@ -61,7 +61,7 @@ public class MainActivity extends Activity {
         root.addView(title);
 
         TextView subtitle = new TextView(this);
-        subtitle.setText("GitHub Auto-Sync Connected • Multi-Voice Picker • Low-Battery HUD");
+        subtitle.setText("GitHub Auto-Sync • Gemini Native Male Voice • Low-Battery HUD");
         subtitle.setTextColor(Color.parseColor("#22D3EE"));
         subtitle.setTextSize(11.5f);
         subtitle.setGravity(Gravity.CENTER);
@@ -96,45 +96,17 @@ public class MainActivity extends Activity {
         });
         root.addView(installApkBtn);
 
-        apiKeyInput = createDarkInput("1. Gemini AI Studio API Key (Required)");
+        apiKeyInput = createDarkInput("1. Gemini AI Studio API Key (AQ... or AIza...)");
         apiKeyInput.setText(prefs.getString("api_key", ""));
         root.addView(apiKeyInput);
 
-        root.addView(createLabel("Choose Altron Voice (Select Male / Female / Hindi / English):"));
+        root.addView(createLabel("Choose Gemini Male Voice (Charon / Puck / Fenrir / Orus):"));
         voiceSpinner = new Spinner(this);
         voiceSpinner.setBackgroundColor(Color.parseColor("#18182B"));
         root.addView(voiceSpinner);
 
-        Button moreVoicesBtn = createStyledButton("DOWNLOAD MORE SYSTEM VOICES (GOOGLE TTS)", "#374151");
-        moreVoicesBtn.setOnClickListener(v -> {
-            try {
-                startActivity(new Intent("com.android.settings.TTS_SETTINGS"));
-            } catch (Exception e) {
-                startActivity(new Intent(Settings.ACTION_SETTINGS));
-            }
-        });
-        root.addView(moreVoicesBtn);
-
-        float savedPitch = prefs.getFloat("voice_pitch", 0.92f);
-        pitchValLabel = createLabel(String.format("Voice Pitch: %.2fx (0.92x = Clean Male)", savedPitch));
-        root.addView(pitchValLabel);
-
-        pitchSeek = new SeekBar(this);
-        pitchSeek.setMax(40);
-        pitchSeek.setProgress(Math.max(0, Math.min(40, Math.round((savedPitch - 0.75f) * 100))));
-        pitchSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override
-            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
-                float p = 0.75f + (progress / 100f);
-                pitchValLabel.setText(String.format("Voice Pitch: %.2fx (0.92x = Clean Male)", p));
-            }
-            @Override public void onStartTrackingTouch(SeekBar seekBar) {}
-            @Override public void onStopTrackingTouch(SeekBar seekBar) {}
-        });
-        root.addView(pitchSeek);
-
-        float savedRate = prefs.getFloat("voice_rate", 1.05f);
-        rateValLabel = createLabel(String.format("Voice Speed: %.2fx (1.05x = Crisp & Natural)", savedRate));
+        float savedRate = prefs.getFloat("voice_rate", 1.02f);
+        rateValLabel = createLabel(String.format("Voice Speed: %.2fx (1.02x = Natural)", savedRate));
         root.addView(rateValLabel);
 
         rateSeek = new SeekBar(this);
@@ -144,18 +116,18 @@ public class MainActivity extends Activity {
             @Override
             public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
                 float r = 0.80f + (progress / 100f);
-                rateValLabel.setText(String.format("Voice Speed: %.2fx (1.05x = Crisp & Natural)", r));
+                rateValLabel.setText(String.format("Voice Speed: %.2fx (1.02x = Natural)", r));
             }
             @Override public void onStartTrackingTouch(SeekBar seekBar) {}
             @Override public void onStopTrackingTouch(SeekBar seekBar) {}
         });
         root.addView(rateSeek);
 
-        Button testVoiceBtn = createStyledButton("TEST SELECTED VOICE", "#0284C7");
+        Button testVoiceBtn = createStyledButton("TEST GEMINI MALE VOICE", "#0284C7");
         testVoiceBtn.setOnClickListener(v -> {
             saveConfig(false);
             if (voiceEngine != null) {
-                voiceEngine.speak("Bolo boss, main Altron hoon. Aapne jo voice select ki hai ab main usi me baat kar raha hoon.");
+                voiceEngine.speak("Bolo boss, main Altron hoon. Ab main Gemini ki asli male voice me baat kar raha hoon.");
             }
         });
         root.addView(testVoiceBtn);
@@ -196,7 +168,7 @@ public class MainActivity extends Activity {
         webhookInput.setText(prefs.getString("webhook_url", ""));
         root.addView(webhookInput);
 
-        Button saveBtn = createStyledButton("1. SAVE CONFIG & SELECTED VOICE", "#7C3AED");
+        Button saveBtn = createStyledButton("1. SAVE CONFIG & GEMINI VOICE", "#7C3AED");
         saveBtn.setOnClickListener(v -> saveConfig(true));
         root.addView(saveBtn);
 
@@ -223,7 +195,7 @@ public class MainActivity extends Activity {
         });
         root.addView(stopHudBtn);
 
-        cmdInput = createDarkInput("Direct Test Command (e.g., ota test karo / Flashlight on karo)");
+        cmdInput = createDarkInput("Direct Test Command (e.g., Flashlight on karo)");
         root.addView(cmdInput);
 
         Button runBtn = createStyledButton("EXECUTE TEST COMMAND", "#9333EA");
@@ -231,7 +203,7 @@ public class MainActivity extends Activity {
         root.addView(runBtn);
 
         terminalLog = new TextView(this);
-        terminalLog.setText("> Altron v" + AltronOtaManager.getInstalledVersionCode(this) + " GitHub OTA Ready...");
+        terminalLog.setText("> Altron Gemini Male Voice + Cloud OTA Ready...");
         terminalLog.setTextColor(Color.parseColor("#22D3EE"));
         terminalLog.setTextSize(13f);
         terminalLog.setPadding(20, 22, 20, 22);
@@ -255,7 +227,7 @@ public class MainActivity extends Activity {
             this, android.R.layout.simple_spinner_dropdown_item, availableVoices);
         voiceSpinner.setAdapter(adapter);
 
-        String savedVoice = prefs.getString("selected_tts_voice", AltronVoiceEngine.VOICE_AUTO_MALE);
+        String savedVoice = prefs.getString("selected_tts_voice", AltronVoiceEngine.DEFAULT_GEMINI_VOICE);
         for (int i = 0; i < availableVoices.size(); i++) {
             if (availableVoices.get(i).voiceName.equals(savedVoice)) {
                 voiceSpinner.setSelection(i);
@@ -311,7 +283,7 @@ public class MainActivity extends Activity {
         boolean accOk = AltronAccessibilityService.instance != null;
         int otaVer = AltronOtaManager.getCachedConfig(this).optInt("ota_config_version", 0);
         String activeModel = AltronOtaManager.getRemoteGeminiModel(this);
-        String voiceInfo = voiceEngine != null ? voiceEngine.getSelectedVoiceInfo() : "Auto Clean Male";
+        String voiceInfo = voiceEngine != null ? voiceEngine.getSelectedVoiceInfo() : "Gemini Male • Charon";
 
         String status = "SYSTEM STATUS (APK v" + AltronOtaManager.getInstalledVersionCode(this) + "):\n" +
             "• Floating Overlay: " + (overlayOk ? "ACTIVE" : "PENDING") + "\n" +
@@ -324,10 +296,9 @@ public class MainActivity extends Activity {
     private void saveConfig(boolean showToast) {
         int sensPos = sensitivitySpinner.getSelectedItemPosition();
         int threshold = sensPos == 1 ? 550 : (sensPos == 2 ? 1250 : 850);
-        float pitch = 0.75f + (pitchSeek.getProgress() / 100f);
         float rate = 0.80f + (rateSeek.getProgress() / 100f);
 
-        String selectedVoice = AltronVoiceEngine.VOICE_AUTO_MALE;
+        String selectedVoice = AltronVoiceEngine.DEFAULT_GEMINI_VOICE;
         int vPos = voiceSpinner.getSelectedItemPosition();
         if (vPos >= 0 && vPos < availableVoices.size()) {
             selectedVoice = availableVoices.get(vPos).voiceName;
@@ -337,7 +308,6 @@ public class MainActivity extends Activity {
             .putString("api_key", apiKeyInput.getText().toString().trim())
             .putString("webhook_url", webhookInput.getText().toString().trim())
             .putString("selected_tts_voice", selectedVoice)
-            .putFloat("voice_pitch", pitch)
             .putFloat("voice_rate", rate)
             .putInt("wake_reply_mode", wakeReplySpinner.getSelectedItemPosition())
             .putInt("mic_sensitivity", threshold)
@@ -346,12 +316,11 @@ public class MainActivity extends Activity {
 
         if (voiceEngine != null) {
             voiceEngine.applySavedVoiceSelection();
-            voiceEngine.applySavedTtsParams();
             updateStatusBanner();
         }
 
         if (showToast) {
-            Toast.makeText(this, "Altron Config & Voice Saved!", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "Altron Config & Gemini Male Voice Saved!", Toast.LENGTH_SHORT).show();
         }
     }
 
