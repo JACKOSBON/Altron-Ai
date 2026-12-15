@@ -2,23 +2,33 @@ package com.altron.ai;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.media.AudioAttributes;
+import android.media.AudioFormat;
+import android.media.AudioTrack;
 import android.os.Handler;
 import android.os.Looper;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.UtteranceProgressListener;
-import android.speech.tts.Voice;
+import android.util.Base64;
+import org.json.JSONArray;
+import org.json.JSONObject;
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.Collections;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public class AltronVoiceEngine {
 
-    public static final String VOICE_AUTO_MALE = "AUTO_BEST_MALE";
+    public static final String DEFAULT_GEMINI_VOICE = "Charon";
 
     public static class VoiceItem {
         public final String voiceName;
@@ -37,26 +47,44 @@ public class AltronVoiceEngine {
 
     private final Context context;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
-    private final Map<String, Runnable> completionCallbacks = new ConcurrentHashMap<>();
+    private final ExecutorService audioExecutor = Executors.newSingleThreadExecutor();
+    private final Map<String, byte[]> phraseCache = new ConcurrentHashMap<>();
+    private final Map<String, Runnable> fallbackCallbacks = new ConcurrentHashMap<>();
 
-    private TextToSpeech tts;
-    private volatile boolean isReady = false;
-    private String activeVoiceLabel = "Auto: Best Clean Male";
+    private volatile AudioTrack currentTrack;
+    private volatile long activeSpeechToken = 0L;
+    private String activeVoiceLabel = "Gemini Male • Charon (Deep & Calm)";
+
+    private TextToSpeech offlineBackupTts;
+    private volatile boolean backupReady = false;
 
     public AltronVoiceEngine(Context context, Runnable onReadyCallback) {
         this.context = context.getApplicationContext();
+        applySavedVoiceSelection();
 
-        tts = new TextToSpeech(this.context, status -> {
+        offlineBackupTts = new TextToSpeech(this.context, status -> {
             if (status == TextToSpeech.SUCCESS) {
-                applySavedVoiceSelection();
-                applySavedTtsParams();
-                setupListener();
-                isReady = true;
-                if (onReadyCallback != null) {
-                    mainHandler.post(onReadyCallback);
-                }
+                offlineBackupTts.setLanguage(new Locale("en", "IN"));
+                offlineBackupTts.setPitch(0.92f);
+                offlineBackupTts.setSpeechRate(1.05f);
+                offlineBackupTts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+                    @Override public void onStart(String id) {}
+                    @Override public void onDone(String id) {
+                        Runnable cb = fallbackCallbacks.remove(id);
+                        if (cb != null) mainHandler.post(cb);
+                    }
+                    @Override public void onError(String id) {
+                        Runnable cb = fallbackCallbacks.remove(id);
+                        if (cb != null) mainHandler.post(cb);
+                    }
+                });
+                backupReady = true;
             }
         });
+
+        if (onReadyCallback != null) {
+            mainHandler.post(onReadyCallback);
+        }
     }
 
     public String getSelectedVoiceInfo() {
@@ -65,144 +93,30 @@ public class AltronVoiceEngine {
 
     public List<VoiceItem> getAvailableVoices() {
         List<VoiceItem> items = new ArrayList<>();
-        items.add(new VoiceItem(VOICE_AUTO_MALE, "Auto: Best Clean Male (Recommended)"));
-
-        if (tts == null || !isReady) return items;
-
-        try {
-            Set<Voice> voices = tts.getVoices();
-            if (voices == null) return items;
-
-            List<Voice> filtered = new ArrayList<>();
-            for (Voice v : voices) {
-                if (v.isNetworkConnectionRequired()) continue;
-                String lang = v.getLocale().getLanguage().toLowerCase();
-                if ("en".equals(lang) || "hi".equals(lang)) {
-                    filtered.add(v);
-                }
-            }
-
-            Collections.sort(filtered, new Comparator<Voice>() {
-                @Override
-                public int compare(Voice a, Voice b) {
-                    int pa = getPriority(a);
-                    int pb = getPriority(b);
-                    if (pa != pb) return Integer.compare(pa, pb);
-                    return a.getName().compareToIgnoreCase(b.getName());
-                }
-
-                private int getPriority(Voice v) {
-                    String loc = v.getLocale().toString().toLowerCase();
-                    if (loc.contains("en_in")) return 1;
-                    if (loc.contains("hi_in") || loc.startsWith("hi")) return 2;
-                    if (loc.contains("en_gb")) return 3;
-                    if (loc.contains("en_us")) return 4;
-                    return 5;
-                }
-            });
-
-            for (Voice v : filtered) {
-                items.add(new VoiceItem(v.getName(), formatFriendlyLabel(v)));
-            }
-        } catch (Exception ignored) {}
-
+        items.add(new VoiceItem("Charon", "Gemini Male • Charon (Deep & Calm - Default)"));
+        items.add(new VoiceItem("Puck", "Gemini Male • Puck (Crisp & Friendly)"));
+        items.add(new VoiceItem("Fenrir", "Gemini Male • Fenrir (Bold & Strong)"));
+        items.add(new VoiceItem("Orus", "Gemini Male • Orus (Warm & Natural)"));
         return items;
     }
 
-    private String formatFriendlyLabel(Voice v) {
-        String loc = v.getLocale().toString();
-        String name = v.getName();
-        String lower = name.toLowerCase();
-
-        String region;
-        if (loc.equalsIgnoreCase("en_IN") || loc.equalsIgnoreCase("en-IN")) {
-            region = "English (India)";
-        } else if (loc.toLowerCase().startsWith("hi")) {
-            region = "Hindi (India)";
-        } else if (loc.equalsIgnoreCase("en_GB") || loc.equalsIgnoreCase("en-GB")) {
-            region = "English (UK)";
-        } else if (loc.equalsIgnoreCase("en_US") || loc.equalsIgnoreCase("en-US")) {
-            region = "English (US)";
-        } else {
-            region = v.getLocale().getDisplayName();
-        }
-
-        String genderHint = "";
-        if (lower.contains("end-local") || lower.contains("ene-local") ||
-            lower.contains("hid-local") || lower.contains("hie-local") ||
-            lower.contains("gbd-local") || lower.contains("iom-local") ||
-            lower.contains("tpd-local") || lower.contains("rjs-local") ||
-            lower.contains("male")) {
-            genderHint = " • Male";
-        } else if (lower.contains("ena-local") || lower.contains("enb-local") ||
-                   lower.contains("hia-local") || lower.contains("hib-local") ||
-                   lower.contains("female")) {
-            genderHint = " • Female";
-        }
-
-        String shortCode = name.replace("-local", "");
-        if (shortCode.length() > 16) {
-            shortCode = shortCode.substring(shortCode.length() - 12);
-        }
-
-        return region + genderHint + " (" + shortCode + ")";
-    }
-
     public void applySavedVoiceSelection() {
-        if (tts == null) return;
-        try {
-            SharedPreferences prefs = context.getSharedPreferences("AltronPrefs", Context.MODE_PRIVATE);
-            String savedVoiceName = prefs.getString("selected_tts_voice", VOICE_AUTO_MALE);
-
-            Set<Voice> voices = tts.getVoices();
-            if (voices != null && !VOICE_AUTO_MALE.equals(savedVoiceName)) {
-                for (Voice v : voices) {
-                    if (v.getName().equals(savedVoiceName)) {
-                        tts.setVoice(v);
-                        activeVoiceLabel = formatFriendlyLabel(v);
-                        return;
-                    }
-                }
+        SharedPreferences prefs = context.getSharedPreferences("AltronPrefs", Context.MODE_PRIVATE);
+        String saved = prefs.getString("selected_tts_voice", DEFAULT_GEMINI_VOICE);
+        if (!"Charon".equals(saved) && !"Puck".equals(saved) &&
+            !"Fenrir".equals(saved) && !"Orus".equals(saved)) {
+            saved = DEFAULT_GEMINI_VOICE;
+        }
+        for (VoiceItem item : getAvailableVoices()) {
+            if (item.voiceName.equals(saved)) {
+                activeVoiceLabel = item.label;
+                break;
             }
-
-            tts.setLanguage(new Locale("en", "IN"));
-            if (voices != null) {
-                Voice bestMale = null;
-                for (Voice v : voices) {
-                    if (v.isNetworkConnectionRequired()) continue;
-                    String name = v.getName().toLowerCase();
-                    String loc = v.getLocale().toString().toLowerCase();
-                    boolean isMale = name.contains("male")
-                        || name.contains("end-local")
-                        || name.contains("ene-local")
-                        || name.contains("hid-local")
-                        || name.contains("hie-local")
-                        || name.contains("gbd-local")
-                        || name.contains("iom-local")
-                        || name.contains("tpd-local");
-
-                    if (isMale && (loc.startsWith("en") || loc.startsWith("hi"))) {
-                        bestMale = v;
-                        if (loc.contains("en_in")) break;
-                    }
-                }
-                if (bestMale != null) {
-                    tts.setVoice(bestMale);
-                    activeVoiceLabel = formatFriendlyLabel(bestMale);
-                } else {
-                    activeVoiceLabel = "Default System Voice";
-                }
-            }
-        } catch (Exception ignored) {}
+        }
     }
 
     public void applySavedTtsParams() {
-        if (tts == null) return;
-        SharedPreferences prefs = context.getSharedPreferences("AltronPrefs", Context.MODE_PRIVATE);
-        float pitch = prefs.getFloat("voice_pitch", 0.92f);
-        float rate = prefs.getFloat("voice_rate", 1.05f);
-        tts.setPitch(pitch);
-        tts.setSpeechRate(rate);
+        applySavedVoiceSelection();
     }
 
     public void speakWakePhrase(String phrase, Runnable onComplete) {
@@ -214,44 +128,230 @@ public class AltronVoiceEngine {
     }
 
     public void speak(String text, Runnable onComplete) {
-        if (!isReady || tts == null || text == null || text.trim().isEmpty()) {
+        if (text == null || text.trim().isEmpty()) {
             if (onComplete != null) mainHandler.post(onComplete);
             return;
         }
 
-        applySavedVoiceSelection();
-        applySavedTtsParams();
+        final String cleanText = text.trim();
+        final long myToken = ++activeSpeechToken;
+        stopCurrentTrack();
 
-        String uttId = "ALTRON_" + System.currentTimeMillis();
-        if (onComplete != null) {
-            completionCallbacks.put(uttId, onComplete);
+        SharedPreferences prefs = context.getSharedPreferences("AltronPrefs", Context.MODE_PRIVATE);
+        final String apiKey = prefs.getString("api_key", "").trim();
+        String chosenVoice = prefs.getString("selected_tts_voice", DEFAULT_GEMINI_VOICE);
+        if (!"Charon".equals(chosenVoice) && !"Puck".equals(chosenVoice) &&
+            !"Fenrir".equals(chosenVoice) && !"Orus".equals(chosenVoice)) {
+            chosenVoice = DEFAULT_GEMINI_VOICE;
         }
-        tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, uttId);
-    }
+        final String voiceName = chosenVoice;
+        final float speedRate = prefs.getFloat("voice_rate", 1.02f);
 
-    private void setupListener() {
-        tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
-            @Override
-            public void onStart(String utteranceId) {}
+        if (apiKey.isEmpty()) {
+            speakOfflineBackup(cleanText, onComplete);
+            return;
+        }
 
-            @Override
-            public void onDone(String utteranceId) {
-                Runnable cb = completionCallbacks.remove(utteranceId);
-                if (cb != null) mainHandler.post(cb);
+        audioExecutor.execute(() -> {
+            if (myToken != activeSpeechToken) return;
+
+            String cacheKey = voiceName + "::" + cleanText;
+            byte[] pcmData = phraseCache.get(cacheKey);
+
+            if (pcmData == null) {
+                pcmData = fetchGeminiMaleAudio(apiKey, voiceName, cleanText);
+                if (pcmData != null && pcmData.length > 0 && cleanText.length() <= 40) {
+                    phraseCache.put(cacheKey, pcmData);
+                }
             }
 
-            @Override
-            public void onError(String utteranceId) {
-                Runnable cb = completionCallbacks.remove(utteranceId);
-                if (cb != null) mainHandler.post(cb);
+            if (myToken != activeSpeechToken) return;
+
+            if (pcmData != null && pcmData.length > 0) {
+                playRawPcm(pcmData, 24000, speedRate, myToken);
+                if (onComplete != null) {
+                    mainHandler.post(onComplete);
+                }
+            } else {
+                speakOfflineBackup(cleanText, onComplete);
             }
         });
     }
 
+    private byte[] fetchGeminiMaleAudio(String apiKey, String voiceName, String text) {
+        String[] urls;
+        if (apiKey.startsWith("AQ.")) {
+            urls = new String[]{
+                "https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent?key=" + apiKey,
+                "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key=" + apiKey,
+                "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=" + apiKey
+            };
+        } else {
+            urls = new String[]{
+                "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key=" + apiKey,
+                "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=" + apiKey
+            };
+        }
+
+        for (String endpoint : urls) {
+            HttpURLConnection conn = null;
+            try {
+                URL url = new URL(endpoint);
+                conn = (HttpURLConnection) url.openConnection();
+                conn.setRequestMethod("POST");
+                conn.setRequestProperty("Content-Type", "application/json");
+                conn.setConnectTimeout(10000);
+                conn.setReadTimeout(15000);
+                conn.setDoOutput(true);
+
+                JSONObject prebuilt = new JSONObject();
+                prebuilt.put("voiceName", voiceName);
+
+                JSONObject voiceConfig = new JSONObject();
+                voiceConfig.put("prebuiltVoiceConfig", prebuilt);
+
+                JSONObject speechConfig = new JSONObject();
+                speechConfig.put("voiceConfig", voiceConfig);
+
+                JSONArray modalities = new JSONArray();
+                modalities.put("AUDIO");
+
+                JSONObject genConfig = new JSONObject();
+                genConfig.put("responseModalities", modalities);
+                genConfig.put("speechConfig", speechConfig);
+
+                JSONObject part = new JSONObject();
+                part.put("text", "Speak this naturally in a clear Indian male assistant tone without adding any extra words: " + text);
+
+                JSONObject content = new JSONObject();
+                content.put("role", "user");
+                content.put("parts", new JSONArray().put(part));
+
+                JSONObject body = new JSONObject();
+                body.put("contents", new JSONArray().put(content));
+                body.put("generationConfig", genConfig);
+
+                try (OutputStream os = conn.getOutputStream()) {
+                    os.write(body.toString().getBytes(StandardCharsets.UTF_8));
+                }
+
+                int code = conn.getResponseCode();
+                if (code >= 200 && code < 300) {
+                    BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8));
+                    StringBuilder sb = new StringBuilder();
+                    String line;
+                    while ((line = br.readLine()) != null) {
+                        sb.append(line);
+                    }
+                    br.close();
+
+                    JSONObject json = new JSONObject(sb.toString());
+                    JSONArray parts = json.getJSONArray("candidates")
+                        .getJSONObject(0)
+                        .getJSONObject("content")
+                        .getJSONArray("parts");
+
+                    for (int i = 0; i < parts.length(); i++) {
+                        JSONObject p = parts.getJSONObject(i);
+                        if (p.has("inlineData")) {
+                            String b64 = p.getJSONObject("inlineData").optString("data", "");
+                            if (!b64.isEmpty()) {
+                                return Base64.decode(b64, Base64.DEFAULT);
+                            }
+                        }
+                    }
+                }
+            } catch (Exception ignored) {
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+        }
+        return null;
+    }
+
+    private void playRawPcm(byte[] rawBytes, int baseSampleRate, float speedRate, long token) {
+        AudioTrack track = null;
+        try {
+            int offset = 0;
+            if (rawBytes.length > 44 && rawBytes[0] == 'R' && rawBytes[1] == 'I' &&
+                rawBytes[2] == 'F' && rawBytes[3] == 'F') {
+                offset = 44;
+            }
+            int pcmLen = (rawBytes.length - offset) & ~1;
+            if (pcmLen <= 0) return;
+
+            int effectiveRate = Math.max(16000, Math.min(36000, Math.round(baseSampleRate * speedRate)));
+            int minBuf = AudioTrack.getMinBufferSize(
+                effectiveRate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT);
+            int bufSize = Math.max(minBuf, pcmLen);
+
+            AudioAttributes attrs = new AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                .build();
+
+            AudioFormat format = new AudioFormat.Builder()
+                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                .setSampleRate(effectiveRate)
+                .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                .build();
+
+            track = new AudioTrack.Builder()
+                .setAudioAttributes(attrs)
+                .setAudioFormat(format)
+                .setBufferSizeInBytes(bufSize)
+                .setTransferMode(AudioTrack.MODE_STATIC)
+                .build();
+
+            currentTrack = track;
+            track.write(rawBytes, offset, pcmLen);
+            if (token != activeSpeechToken) return;
+
+            track.play();
+            long durationMs = ((long) (pcmLen / 2) * 1000L) / effectiveRate;
+            Thread.sleep(durationMs + 90L);
+        } catch (Exception ignored) {
+        } finally {
+            if (track != null) {
+                try {
+                    track.stop();
+                    track.release();
+                } catch (Exception ignored) {}
+            }
+            if (currentTrack == track) {
+                currentTrack = null;
+            }
+        }
+    }
+
+    private void stopCurrentTrack() {
+        AudioTrack t = currentTrack;
+        if (t != null) {
+            try {
+                t.stop();
+                t.release();
+            } catch (Exception ignored) {}
+            currentTrack = null;
+        }
+    }
+
+    private void speakOfflineBackup(String text, Runnable onComplete) {
+        if (backupReady && offlineBackupTts != null) {
+            String id = "BACKUP_" + System.currentTimeMillis();
+            if (onComplete != null) fallbackCallbacks.put(id, onComplete);
+            offlineBackupTts.speak(text, TextToSpeech.QUEUE_FLUSH, null, id);
+        } else if (onComplete != null) {
+            mainHandler.post(onComplete);
+        }
+    }
+
     public void shutdown() {
-        if (tts != null) {
-            tts.stop();
-            tts.shutdown();
+        activeSpeechToken++;
+        stopCurrentTrack();
+        audioExecutor.shutdownNow();
+        if (offlineBackupTts != null) {
+            offlineBackupTts.stop();
+            offlineBackupTts.shutdown();
         }
     }
 }
