@@ -9,6 +9,8 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.util.LinkedHashSet;
+import java.util.Set;
 
 public class AltronBrain {
 
@@ -48,80 +50,133 @@ public class AltronBrain {
             : BASE_SYSTEM_PROMPT + "\n\nExtra Server Instructions:\n" + addon;
 
         String model = AltronOtaManager.getRemoteGeminiModel(context);
-        return callGemini(model, apiKey, fullPrompt, userCommand, true);
+        return callGeminiWithFallback(context, model, apiKey, fullPrompt, userCommand, true);
     }
 
     public static String answerFromScreen(Context context, String apiKey, String question, String screenText) {
         String prompt = "You are Altron, a helpful personal AI assistant. Answer Boss's question in 1-2 short, clear Hinglish sentences based ONLY on this Android screen text:\n" + screenText;
         String model = AltronOtaManager.getRemoteGeminiModel(context);
-        return callGemini(model, apiKey, prompt, question, false);
+        return callGeminiWithFallback(context, model, apiKey, prompt, question, false);
     }
 
-    private static String callGemini(String modelName, String apiKey, String systemInstruction, String userText, boolean jsonMode) {
-        HttpURLConnection conn = null;
-        try {
-            String endpoint = "https://generativelanguage.googleapis.com/v1beta/models/" + modelName + ":generateContent?key=" + apiKey.trim();
-            URL url = new URL(endpoint);
-            conn = (HttpURLConnection) url.openConnection();
-            conn.setRequestMethod("POST");
-            conn.setRequestProperty("Content-Type", "application/json");
-            conn.setConnectTimeout(10000);
-            conn.setReadTimeout(15000);
-            conn.setDoOutput(true);
-
-            JSONObject sysPart = new JSONObject().put("text", systemInstruction);
-            JSONObject sysObj = new JSONObject().put("parts", new JSONArray().put(sysPart));
-
-            JSONObject userPart = new JSONObject().put("text", userText);
-            JSONObject userContent = new JSONObject().put("role", "user").put("parts", new JSONArray().put(userPart));
-
-            JSONObject genConfig = new JSONObject();
-            genConfig.put("temperature", 0.3);
-            genConfig.put("maxOutputTokens", 256);
-            if (jsonMode) {
-                genConfig.put("responseMimeType", "application/json");
-            }
-
-            JSONObject body = new JSONObject();
-            body.put("system_instruction", sysObj);
-            body.put("contents", new JSONArray().put(userContent));
-            body.put("generationConfig", genConfig);
-
-            try (OutputStream os = conn.getOutputStream()) {
-                os.write(body.toString().getBytes(StandardCharsets.UTF_8));
-            }
-
-            int code = conn.getResponseCode();
-            BufferedReader br = new BufferedReader(new InputStreamReader(
-                code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream(), StandardCharsets.UTF_8));
-
-            StringBuilder response = new StringBuilder();
-            String line;
-            while ((line = br.readLine()) != null) {
-                response.append(line);
-            }
-            br.close();
-
-            if (code >= 200 && code < 300) {
-                JSONObject json = new JSONObject(response.toString());
-                String rawText = json.getJSONArray("candidates")
-                    .getJSONObject(0)
-                    .getJSONObject("content")
-                    .getJSONArray("parts")
-                    .getJSONObject(0)
-                    .getString("text");
-                return rawText.replace("```json", "").replace("```", "").trim();
-            } else {
-                return jsonMode
-                    ? "{\"action\":\"CHAT\",\"reply\":\"Boss, API error code " + code + " aaya hai.\"}"
-                    : "Boss, API error code " + code + " aaya hai.";
-            }
-        } catch (Exception e) {
-            return jsonMode
-                ? "{\"action\":\"CHAT\",\"reply\":\"Boss, internet connection check kijiye.\"}"
-                : "Boss, internet connection check kijiye.";
-        } finally {
-            if (conn != null) conn.disconnect();
+    private static String sanitizeModelName(String rawModel) {
+        String m = rawModel == null ? "" : rawModel.trim();
+        if (m.startsWith("models/")) {
+            m = m.substring("models/".length());
         }
+        return m.isEmpty() ? "gemini-2.5-flash" : m;
+    }
+
+    private static String[] buildCandidateEndpoints(Context context, String model, String cleanKey) {
+        if (context != null) {
+            String customTpl = AltronOtaManager.getCachedConfig(context)
+                .optString("api_endpoint_template", "").trim();
+            if (!customTpl.isEmpty() && customTpl.contains("{model}") && customTpl.contains("{key}")) {
+                return new String[]{ customTpl.replace("{model}", model).replace("{key}", cleanKey) };
+            }
+        }
+
+        String vertexUrl = "https://aiplatform.googleapis.com/v1/publishers/google/models/"
+            + model + ":generateContent?key=" + cleanKey;
+        String studioUrl = "https://generativelanguage.googleapis.com/v1beta/models/"
+            + model + ":generateContent?key=" + cleanKey;
+
+        if (cleanKey.startsWith("AQ.")) {
+            return new String[]{ vertexUrl, studioUrl };
+        }
+        return new String[]{ studioUrl, vertexUrl };
+    }
+
+    private static String callGeminiWithFallback(Context context, String primaryModel, String apiKey, String systemInstruction, String userText, boolean jsonMode) {
+        String cleanKey = apiKey == null ? "" : apiKey.trim();
+        Set<String> models = new LinkedHashSet<>();
+        models.add(sanitizeModelName(primaryModel));
+        models.add("gemini-2.5-flash");
+        models.add("gemini-2.5-flash-lite");
+        models.add("gemini-2.0-flash");
+
+        String lastError = "Unknown error";
+
+        for (String model : models) {
+            String[] endpoints = buildCandidateEndpoints(context, model, cleanKey);
+            for (String endpoint : endpoints) {
+                HttpURLConnection conn = null;
+                try {
+                    URL url = new URL(endpoint);
+                    conn = (HttpURLConnection) url.openConnection();
+                    conn.setRequestMethod("POST");
+                    conn.setRequestProperty("Content-Type", "application/json");
+                    conn.setConnectTimeout(10000);
+                    conn.setReadTimeout(15000);
+                    conn.setDoOutput(true);
+
+                    JSONObject sysPart = new JSONObject().put("text", systemInstruction);
+                    JSONObject sysObj = new JSONObject().put("parts", new JSONArray().put(sysPart));
+
+                    JSONObject userPart = new JSONObject().put("text", userText);
+                    JSONObject userContent = new JSONObject().put("role", "user").put("parts", new JSONArray().put(userPart));
+
+                    JSONObject genConfig = new JSONObject();
+                    genConfig.put("temperature", 0.3);
+                    genConfig.put("maxOutputTokens", 256);
+                    if (jsonMode) {
+                        genConfig.put("responseMimeType", "application/json");
+                    }
+
+                    JSONObject body = new JSONObject();
+                    body.put("systemInstruction", sysObj);
+                    body.put("contents", new JSONArray().put(userContent));
+                    body.put("generationConfig", genConfig);
+
+                    try (OutputStream os = conn.getOutputStream()) {
+                        os.write(body.toString().getBytes(StandardCharsets.UTF_8));
+                    }
+
+                    int code = conn.getResponseCode();
+                    BufferedReader br = new BufferedReader(new InputStreamReader(
+                        code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream(), StandardCharsets.UTF_8));
+
+                    StringBuilder response = new StringBuilder();
+                    String line;
+                    while ((line = br.readLine()) != null) {
+                        response.append(line);
+                    }
+                    br.close();
+
+                    if (code >= 200 && code < 300) {
+                        JSONObject json = new JSONObject(response.toString());
+                        String rawText = json.getJSONArray("candidates")
+                            .getJSONObject(0)
+                            .getJSONObject("content")
+                            .getJSONArray("parts")
+                            .getJSONObject(0)
+                            .getString("text");
+                        return rawText.replace("```json", "").replace("```", "").trim();
+                    } else {
+                        String apiMsg = "HTTP " + code;
+                        try {
+                            JSONObject errObj = new JSONObject(response.toString());
+                            if (errObj.has("error")) {
+                                apiMsg = "HTTP " + code + ": " + errObj.getJSONObject("error").optString("message", "");
+                            }
+                        } catch (Exception ignored) {}
+                        lastError = apiMsg;
+
+                        if (code == 401 || code == 403) {
+                            break;
+                        }
+                    }
+                } catch (Exception e) {
+                    lastError = "Network error: " + e.getMessage();
+                } finally {
+                    if (conn != null) conn.disconnect();
+                }
+            }
+        }
+
+        String safeErr = lastError.replace("\"", "'").replace("\n", " ");
+        return jsonMode
+            ? "{\"action\":\"CHAT\",\"reply\":\"Boss, " + safeErr + "\"}"
+            : "Boss, " + safeErr;
     }
 }
