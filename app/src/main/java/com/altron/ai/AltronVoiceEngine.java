@@ -3,8 +3,7 @@ package com.altron.ai;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.media.AudioAttributes;
-import android.media.AudioFormat;
-import android.media.AudioTrack;
+import android.media.MediaPlayer;
 import android.os.Handler;
 import android.os.Looper;
 import android.speech.tts.TextToSpeech;
@@ -13,6 +12,10 @@ import android.util.Base64;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
@@ -26,9 +29,15 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
+/**
+ * ElevenLabs Male Voice Engine for Altron AI.
+ * Pre-configured with user's ElevenLabs API key and Male Voice ("George" - JBFqnCBsd6RMkjVDRZzb).
+ */
 public class AltronVoiceEngine {
 
-    public static final String DEFAULT_GEMINI_VOICE = "Charon";
+    public static final String DEFAULT_PROVIDER = "elevenlabs";
+    public static final String DEFAULT_VOICE_API_KEY = "sk_52b2596c4b31a5c2b241226c573ff2de6e302b1449e8e705";
+    public static final String DEFAULT_VOICE_ID = "JBFqnCBsd6RMkjVDRZzb";
 
     public static class VoiceItem {
         public final String voiceName;
@@ -48,12 +57,12 @@ public class AltronVoiceEngine {
     private final Context context;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final ExecutorService audioExecutor = Executors.newSingleThreadExecutor();
-    private final Map<String, byte[]> phraseCache = new ConcurrentHashMap<>();
+    private final Map<String, byte[]> mp3Cache = new ConcurrentHashMap<>();
     private final Map<String, Runnable> fallbackCallbacks = new ConcurrentHashMap<>();
 
-    private volatile AudioTrack currentTrack;
+    private volatile MediaPlayer mediaPlayer;
     private volatile long activeSpeechToken = 0L;
-    private String activeVoiceLabel = "Gemini Male • Charon (Deep & Calm)";
+    private String activeVoiceLabel = "ElevenLabs Male • George";
 
     private TextToSpeech offlineBackupTts;
     private volatile boolean backupReady = false;
@@ -65,8 +74,8 @@ public class AltronVoiceEngine {
         offlineBackupTts = new TextToSpeech(this.context, status -> {
             if (status == TextToSpeech.SUCCESS) {
                 offlineBackupTts.setLanguage(new Locale("en", "IN"));
-                offlineBackupTts.setPitch(0.92f);
-                offlineBackupTts.setSpeechRate(1.05f);
+                offlineBackupTts.setPitch(0.90f);
+                offlineBackupTts.setSpeechRate(1.04f);
                 offlineBackupTts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
                     @Override public void onStart(String id) {}
                     @Override public void onDone(String id) {
@@ -87,32 +96,64 @@ public class AltronVoiceEngine {
         }
     }
 
+    private String getActiveProvider() {
+        String p = AltronOtaManager.getCachedConfig(context).optString("voice_provider", "").trim().toLowerCase();
+        return p.isEmpty() ? DEFAULT_PROVIDER : p;
+    }
+
+    private String getActiveVoiceApiKey() {
+        SharedPreferences prefs = context.getSharedPreferences("AltronPrefs", Context.MODE_PRIVATE);
+        String appBoxKey = prefs.getString("api_key", "").trim();
+        if (appBoxKey.startsWith("sk_")) {
+            return appBoxKey;
+        }
+        String otaKey = AltronOtaManager.getCachedConfig(context).optString("voice_api_key", "").trim();
+        if (!otaKey.isEmpty()) {
+            return otaKey;
+        }
+        return DEFAULT_VOICE_API_KEY.trim();
+    }
+
+    private boolean isValidSavedVoiceId(String id) {
+        if (id == null) return false;
+        String clean = id.trim();
+        if (clean.isEmpty() || "OTA_VOICE".equals(clean) || "AUTO_BEST_MALE".equals(clean) ||
+            "Charon".equals(clean) || "Puck".equals(clean) ||
+            "Fenrir".equals(clean) || "Orus".equals(clean)) {
+            return false;
+        }
+        return true;
+    }
+
+    private String getActiveVoiceId(String spinnerChoice) {
+        String otaVoice = AltronOtaManager.getCachedConfig(context).optString("voice_id", "").trim();
+        if (isValidSavedVoiceId(otaVoice)) return otaVoice;
+        if (isValidSavedVoiceId(spinnerChoice)) return spinnerChoice.trim();
+        return DEFAULT_VOICE_ID;
+    }
+
     public String getSelectedVoiceInfo() {
-        return activeVoiceLabel;
+        SharedPreferences prefs = context.getSharedPreferences("AltronPrefs", Context.MODE_PRIVATE);
+        String spinnerChoice = prefs.getString("selected_tts_voice", "");
+        String vId = getActiveVoiceId(spinnerChoice);
+        if ("JBFqnCBsd6RMkjVDRZzb".equals(vId)) return "ElevenLabs Male • George";
+        if ("pNInz6obpgDQGcFmaJgB".equals(vId)) return "ElevenLabs Male • Adam";
+        if ("nPczCjzI2devNBz1zQrb".equals(vId)) return "ElevenLabs Male • Brian";
+        String shortId = vId.length() > 12 ? vId.substring(0, 10) + "..." : vId;
+        return getActiveProvider().toUpperCase() + " Male • " + shortId;
     }
 
     public List<VoiceItem> getAvailableVoices() {
         List<VoiceItem> items = new ArrayList<>();
-        items.add(new VoiceItem("Charon", "Gemini Male • Charon (Deep & Calm - Default)"));
-        items.add(new VoiceItem("Puck", "Gemini Male • Puck (Crisp & Friendly)"));
-        items.add(new VoiceItem("Fenrir", "Gemini Male • Fenrir (Bold & Strong)"));
-        items.add(new VoiceItem("Orus", "Gemini Male • Orus (Warm & Natural)"));
+        items.add(new VoiceItem("JBFqnCBsd6RMkjVDRZzb", "ElevenLabs Male • George (Deep & Warm - Default)"));
+        items.add(new VoiceItem("pNInz6obpgDQGcFmaJgB", "ElevenLabs Male • Adam (Bold & Strong)"));
+        items.add(new VoiceItem("nPczCjzI2devNBz1zQrb", "ElevenLabs Male • Brian (Calm Assistant)"));
+        items.add(new VoiceItem("OTA_VOICE", "GitHub OTA Custom Male Voice ID"));
         return items;
     }
 
     public void applySavedVoiceSelection() {
-        SharedPreferences prefs = context.getSharedPreferences("AltronPrefs", Context.MODE_PRIVATE);
-        String saved = prefs.getString("selected_tts_voice", DEFAULT_GEMINI_VOICE);
-        if (!"Charon".equals(saved) && !"Puck".equals(saved) &&
-            !"Fenrir".equals(saved) && !"Orus".equals(saved)) {
-            saved = DEFAULT_GEMINI_VOICE;
-        }
-        for (VoiceItem item : getAvailableVoices()) {
-            if (item.voiceName.equals(saved)) {
-                activeVoiceLabel = item.label;
-                break;
-            }
-        }
+        activeVoiceLabel = getSelectedVoiceInfo();
     }
 
     public void applySavedTtsParams() {
@@ -135,19 +176,16 @@ public class AltronVoiceEngine {
 
         final String cleanText = text.trim();
         final long myToken = ++activeSpeechToken;
-        stopCurrentTrack();
+        stopPlayerSafely();
 
         SharedPreferences prefs = context.getSharedPreferences("AltronPrefs", Context.MODE_PRIVATE);
-        final String apiKey = prefs.getString("api_key", "").trim();
-        String chosenVoice = prefs.getString("selected_tts_voice", DEFAULT_GEMINI_VOICE);
-        if (!"Charon".equals(chosenVoice) && !"Puck".equals(chosenVoice) &&
-            !"Fenrir".equals(chosenVoice) && !"Orus".equals(chosenVoice)) {
-            chosenVoice = DEFAULT_GEMINI_VOICE;
-        }
-        final String voiceName = chosenVoice;
-        final float speedRate = prefs.getFloat("voice_rate", 1.02f);
+        String spinnerChoice = prefs.getString("selected_tts_voice", "");
 
-        if (apiKey.isEmpty()) {
+        final String provider = getActiveProvider();
+        final String voiceApiKey = getActiveVoiceApiKey();
+        final String voiceId = getActiveVoiceId(spinnerChoice);
+
+        if (voiceApiKey.isEmpty()) {
             speakOfflineBackup(cleanText, onComplete);
             return;
         }
@@ -155,81 +193,55 @@ public class AltronVoiceEngine {
         audioExecutor.execute(() -> {
             if (myToken != activeSpeechToken) return;
 
-            String cacheKey = voiceName + "::" + cleanText;
-            byte[] pcmData = phraseCache.get(cacheKey);
+            String cacheKey = provider + "::" + voiceId + "::" + cleanText;
+            byte[] mp3Bytes = mp3Cache.get(cacheKey);
 
-            if (pcmData == null) {
-                pcmData = fetchGeminiMaleAudio(apiKey, voiceName, cleanText);
-                if (pcmData != null && pcmData.length > 0 && cleanText.length() <= 40) {
-                    phraseCache.put(cacheKey, pcmData);
+            if (mp3Bytes == null) {
+                if ("sarvam".equals(provider)) {
+                    mp3Bytes = fetchSarvamAudio(voiceApiKey, voiceId, cleanText);
+                } else {
+                    mp3Bytes = fetchElevenLabsAudio(voiceApiKey, voiceId, cleanText);
+                }
+                if (mp3Bytes != null && mp3Bytes.length > 0 && cleanText.length() <= 50) {
+                    mp3Cache.put(cacheKey, mp3Bytes);
                 }
             }
 
             if (myToken != activeSpeechToken) return;
 
-            if (pcmData != null && pcmData.length > 0) {
-                playRawPcm(pcmData, 24000, speedRate, myToken);
-                if (onComplete != null) {
-                    mainHandler.post(onComplete);
-                }
+            if (mp3Bytes != null && mp3Bytes.length > 0) {
+                playMp3Bytes(mp3Bytes, myToken, onComplete);
             } else {
                 speakOfflineBackup(cleanText, onComplete);
             }
         });
     }
 
-    private byte[] fetchGeminiMaleAudio(String apiKey, String voiceName, String text) {
-        String[] urls;
-        if (apiKey.startsWith("AQ.")) {
-            urls = new String[]{
-                "https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent?key=" + apiKey,
-                "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key=" + apiKey,
-                "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=" + apiKey
-            };
-        } else {
-            urls = new String[]{
-                "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key=" + apiKey,
-                "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=" + apiKey
-            };
-        }
-
-        for (String endpoint : urls) {
+    private byte[] fetchElevenLabsAudio(String apiKey, String voiceId, String text) {
+        String[] models = { "eleven_multilingual_v2", "eleven_flash_v2_5" };
+        for (String modelId : models) {
             HttpURLConnection conn = null;
             try {
+                String endpoint = "https://api.elevenlabs.io/v1/text-to-speech/"
+                    + voiceId + "?output_format=mp3_44100_128";
                 URL url = new URL(endpoint);
                 conn = (HttpURLConnection) url.openConnection();
                 conn.setRequestMethod("POST");
+                conn.setRequestProperty("xi-api-key", apiKey);
                 conn.setRequestProperty("Content-Type", "application/json");
+                conn.setRequestProperty("Accept", "audio/mpeg");
                 conn.setConnectTimeout(10000);
                 conn.setReadTimeout(15000);
                 conn.setDoOutput(true);
 
-                JSONObject prebuilt = new JSONObject();
-                prebuilt.put("voiceName", voiceName);
-
-                JSONObject voiceConfig = new JSONObject();
-                voiceConfig.put("prebuiltVoiceConfig", prebuilt);
-
-                JSONObject speechConfig = new JSONObject();
-                speechConfig.put("voiceConfig", voiceConfig);
-
-                JSONArray modalities = new JSONArray();
-                modalities.put("AUDIO");
-
-                JSONObject genConfig = new JSONObject();
-                genConfig.put("responseModalities", modalities);
-                genConfig.put("speechConfig", speechConfig);
-
-                JSONObject part = new JSONObject();
-                part.put("text", "Speak this naturally in a clear Indian male assistant tone without adding any extra words: " + text);
-
-                JSONObject content = new JSONObject();
-                content.put("role", "user");
-                content.put("parts", new JSONArray().put(part));
+                JSONObject voiceSettings = new JSONObject();
+                voiceSettings.put("stability", 0.50);
+                voiceSettings.put("similarity_boost", 0.78);
 
                 JSONObject body = new JSONObject();
-                body.put("contents", new JSONArray().put(content));
-                body.put("generationConfig", genConfig);
+                body.put("text", text);
+                body.put("model_id", modelId);
+                body.put("voice_settings", voiceSettings);
 
                 try (OutputStream os = conn.getOutputStream()) {
                     os.write(body.toString().getBytes(StandardCharsets.UTF_8));
@@ -237,28 +249,14 @@ public class AltronVoiceEngine {
 
                 int code = conn.getResponseCode();
                 if (code >= 200 && code < 300) {
-                    BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8));
-                    StringBuilder sb = new StringBuilder();
-                    String line;
-                    while ((line = br.readLine()) != null) {
-                        sb.append(line);
-                    }
-                    br.close();
-
-                    JSONObject json = new JSONObject(sb.toString());
-                    JSONArray parts = json.getJSONArray("candidates")
-                        .getJSONObject(0)
-                        .getJSONObject("content")
-                        .getJSONArray("parts");
-
-                    for (int i = 0; i < parts.length(); i++) {
-                        JSONObject p = parts.getJSONObject(i);
-                        if (p.has("inlineData")) {
-                            String b64 = p.getJSONObject("inlineData").optString("data", "");
-                            if (!b64.isEmpty()) {
-                                return Base64.decode(b64, Base64.DEFAULT);
-                            }
+                    try (InputStream in = conn.getInputStream();
+                         ByteArrayOutputStream bos = new ByteArrayOutputStream()) {
+                        byte[] buf = new byte[4096];
+                        int n;
+                        while ((n = in.read(buf)) != -1) {
+                            bos.write(buf, 0, n);
                         }
+                        return bos.toByteArray();
                     }
                 }
             } catch (Exception ignored) {
@@ -269,69 +267,109 @@ public class AltronVoiceEngine {
         return null;
     }
 
-    private void playRawPcm(byte[] rawBytes, int baseSampleRate, float speedRate, long token) {
-        AudioTrack track = null;
+    private byte[] fetchSarvamAudio(String apiKey, String speaker, String text) {
+        HttpURLConnection conn = null;
         try {
-            int offset = 0;
-            if (rawBytes.length > 44 && rawBytes[0] == 'R' && rawBytes[1] == 'I' &&
-                rawBytes[2] == 'F' && rawBytes[3] == 'F') {
-                offset = 44;
+            URL url = new URL("https://api.sarvam.ai/text-to-speech");
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setRequestMethod("POST");
+            conn.setRequestProperty("api-subscription-key", apiKey);
+            conn.setRequestProperty("Content-Type", "application/json");
+            conn.setConnectTimeout(10000);
+            conn.setReadTimeout(15000);
+            conn.setDoOutput(true);
+
+            String model = speaker.contains("_") ? "bulbul:v4-flash" : "bulbul:v3";
+
+            JSONObject body = new JSONObject();
+            body.put("text", text);
+            body.put("language_code", "hi-IN");
+            body.put("model", model);
+            body.put("speaker", speaker);
+            body.put("output_audio_codec", "mp3");
+
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(body.toString().getBytes(StandardCharsets.UTF_8));
             }
-            int pcmLen = (rawBytes.length - offset) & ~1;
-            if (pcmLen <= 0) return;
 
-            int effectiveRate = Math.max(16000, Math.min(36000, Math.round(baseSampleRate * speedRate)));
-            int minBuf = AudioTrack.getMinBufferSize(
-                effectiveRate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT);
-            int bufSize = Math.max(minBuf, pcmLen);
+            int code = conn.getResponseCode();
+            if (code >= 200 && code < 300) {
+                BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8));
+                StringBuilder sb = new StringBuilder();
+                String line;
+                while ((line = br.readLine()) != null) {
+                    sb.append(line);
+                }
+                br.close();
 
-            AudioAttributes attrs = new AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_ASSISTANT)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                .build();
-
-            AudioFormat format = new AudioFormat.Builder()
-                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                .setSampleRate(effectiveRate)
-                .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                .build();
-
-            track = new AudioTrack.Builder()
-                .setAudioAttributes(attrs)
-                .setAudioFormat(format)
-                .setBufferSizeInBytes(bufSize)
-                .setTransferMode(AudioTrack.MODE_STATIC)
-                .build();
-
-            currentTrack = track;
-            track.write(rawBytes, offset, pcmLen);
-            if (token != activeSpeechToken) return;
-
-            track.play();
-            long durationMs = ((long) (pcmLen / 2) * 1000L) / effectiveRate;
-            Thread.sleep(durationMs + 90L);
+                JSONObject json = new JSONObject(sb.toString());
+                JSONArray audios = json.optJSONArray("audios");
+                if (audios != null && audios.length() > 0) {
+                    String b64 = audios.optString(0, "");
+                    if (!b64.isEmpty()) {
+                        return Base64.decode(b64, Base64.DEFAULT);
+                    }
+                }
+            }
         } catch (Exception ignored) {
         } finally {
-            if (track != null) {
+            if (conn != null) conn.disconnect();
+        }
+        return null;
+    }
+
+    private void playMp3Bytes(byte[] mp3Bytes, long token, Runnable onComplete) {
+        try {
+            File tempFile = new File(context.getCacheDir(), "altron_voice_" + token + ".mp3");
+            try (FileOutputStream fos = new FileOutputStream(tempFile)) {
+                fos.write(mp3Bytes);
+            }
+
+            mainHandler.post(() -> {
+                if (token != activeSpeechToken) {
+                    tempFile.delete();
+                    return;
+                }
+                stopPlayerSafely();
                 try {
-                    track.stop();
-                    track.release();
-                } catch (Exception ignored) {}
-            }
-            if (currentTrack == track) {
-                currentTrack = null;
-            }
+                    MediaPlayer mp = new MediaPlayer();
+                    mp.setAudioAttributes(new AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build());
+                    mp.setDataSource(tempFile.getAbsolutePath());
+                    mp.setOnCompletionListener(player -> {
+                        stopPlayerSafely();
+                        tempFile.delete();
+                        if (onComplete != null) onComplete.run();
+                    });
+                    mp.setOnErrorListener((player, what, extra) -> {
+                        stopPlayerSafely();
+                        tempFile.delete();
+                        if (onComplete != null) onComplete.run();
+                        return true;
+                    });
+                    mediaPlayer = mp;
+                    mp.prepare();
+                    mp.start();
+                } catch (Exception e) {
+                    tempFile.delete();
+                    if (onComplete != null) onComplete.run();
+                }
+            });
+        } catch (Exception e) {
+            if (onComplete != null) mainHandler.post(onComplete);
         }
     }
 
-    private void stopCurrentTrack() {
-        AudioTrack t = currentTrack;
-        if (t != null) {
+    private void stopPlayerSafely() {
+        MediaPlayer mp = mediaPlayer;
+        if (mp != null) {
             try {
-                t.stop();
-                t.release();
+                if (mp.isPlaying()) mp.stop();
+                mp.release();
             } catch (Exception ignored) {}
-            currentTrack = null;
+            mediaPlayer = null;
         }
     }
 
@@ -347,7 +385,7 @@ public class AltronVoiceEngine {
 
     public void shutdown() {
         activeSpeechToken++;
-        stopCurrentTrack();
+        stopPlayerSafely();
         audioExecutor.shutdownNow();
         if (offlineBackupTts != null) {
             offlineBackupTts.stop();
